@@ -19,7 +19,7 @@ the run, so the script works in a repo that carries only rules and skills.
 
 | Metric | Chars | ~Tokens |
 |---|---:|---:|
-| `AGENTS.md` | 5,112 | 1,278 |
+| `AGENTS.md` | 2,635 | 659 |
 | skill frontmatter (36 skills) | 13,718 | 3,430 |
 | skill descriptions | 5,592 | 1,398 |
 

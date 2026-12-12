@@ -1,4 +1,7 @@
-# The hierarchy model
+# The hierarchy model (retired)
+
+Historical reference only. The current installer does not enable this plugin.
+See the [upgrade instructions](../README.md#upgrading-an-older-installation).
 
 How session authority is derived from `agents.<name>.permissions`, and where the
 plugin can and cannot enforce it. Code references name the function that
