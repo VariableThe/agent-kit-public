@@ -1,4 +1,7 @@
-# hierarchy-guard
+# hierarchy-guard (retired)
+
+Retained for existing checkouts. New installations do not use this plugin.
+See the [upgrade instructions](../../README.md#upgrading-an-older-installation).
 
 OpenCode plugin (V2 API, written against opencode v2.0.29) that re-enforces
 each agent's configured `permissions` rules after the runtime resolves its own
@@ -165,16 +168,11 @@ orchestrators, `build` or `monarch`: delegation fails closed. The
 rewrite is a shallow copy of the input (`{ ...input }`), so the mutation reaches
 the fields the tool itself reads.
 
-## Install wiring
+## Legacy installation
 
-The installer symlinks the whole directory to
-`~/.config/opencode/plugins/hierarchy-guard`, which OpenCode
-auto-discovers — no config change. `package.json` carries no dependencies:
-`@opencode/plugin` is host-provided at runtime, never vendored. Unit tests
-live at `test/hierarchy-guard-policy.test.mjs` and run with `npm test`.
-`test/hierarchy-guard-e2e.sh` is the opt-in end-to-end check (`npm run
-test:e2e`): it needs the `opencode` binary on `PATH` and network access to a
-free model, so it is not part of the default test run.
+Earlier installers linked this directory into OpenCode's plugin folder.
+Offline policy tests remain in `test/hierarchy-guard-policy.test.mjs` for
+existing users. The live test harness is not part of the package scripts.
 
 The full model — capability derivation, session kinds, invariants, the
 enforcement matrix per transport, and the known gaps — is in

@@ -2,8 +2,8 @@
 # agent-kit installer (bash + node only)
 #
 # Symlinks the parts of this repo an OpenCode install can use: the global
-# AGENTS.md, every skill under ./skills, and the two OpenCode plugins under
-# ./plugins. If this repo also carries opencode.base.json and overlays/,
+# AGENTS.md, every skill under ./skills, and the Tailshare plugin.
+# If this repo also carries opencode.base.json and overlays/,
 # the installer merges them into the live opencode.json as well.
 #
 # Everything is symlinked back into place, so this repo stays the single
@@ -18,8 +18,8 @@ LIVE_FILE="$HOME/.config/opencode/opencode.json"
 HOST_FILE="$HOME/.config/agent-kit/host.json"
 TAILSHARE_PLUGIN_SRC="$REPO_ROOT/plugins/tailshare"
 TAILSHARE_PLUGIN_LINK="$HOME/.config/opencode/plugins/tailshare"
-HIERARCHY_GUARD_PLUGIN_SRC="$REPO_ROOT/plugins/hierarchy-guard"
-HIERARCHY_GUARD_PLUGIN_LINK="$HOME/.config/opencode/plugins/hierarchy-guard"
+LEGACY_GUARD_SRC="$REPO_ROOT/plugins/hierarchy-guard"
+LEGACY_GUARD_LINK="$HOME/.config/opencode/plugins/hierarchy-guard"
 SKILL_LINK_DIRS=("$HOME/.config/opencode/skills" "$HOME/.agents/skills")
 
 # Config management is optional: only a repo that ships a base config and an
@@ -34,13 +34,13 @@ usage() {
 agent-kit installer (bash + node only)
 
 Usage:
-  ./install.sh [--check] [--apply] [--role <name>] [--force] [--uninstall] [--help] [--dry-run]
+  ./install.sh [--check | --apply | --uninstall | --retire-guard] [--role <name>] [--force] [--help] [--dry-run]
 
 Modes (default is read-only):
   --check        Report drift between this repo and the machine; exit 1 on drift, 0 when clean.
                  This is the default when no flags are given. Creates no backups and writes nothing.
   --dry-run      Alias for --check.
-  --apply        Write changes: link AGENTS.md, the plugins, and project the ./skills symlinks.
+  --apply        Write changes: link AGENTS.md, Tailshare and the ./skills directories.
                  When this repo ships opencode.base.json + overlays/, also merge them into
                  $HOME/.config/opencode/opencode.json (the only mode that writes it).
   --role <name>  Use overlay overlays/<name>.json for this run. Only available when this repo
@@ -51,6 +51,8 @@ Modes (default is read-only):
   --force        Bypass the refusal guards (temporary-checkout guard, drop-live-config guard).
   --uninstall    Remove only installer-created symlinks (AGENTS.md, plugin links, skill links).
                  Never deletes opencode.json itself. Refuses from a temporary checkout unless --force.
+  --retire-guard Remove only the old guard symlink installed by this checkout.
+                 Review host permissions first. Does not install or change other links.
   --help         Show this help and exit 0.
 
 Config management in this repo:
@@ -65,10 +67,9 @@ What gets linked:
   AGENTS.md                         -> ~/.config/opencode/AGENTS.md   (global agent rules)
   skills/<name>                     -> ~/.config/opencode/skills/<name> and ~/.agents/skills/<name>
   plugins/tailshare                 -> ~/.config/opencode/plugins/tailshare (auto-discovered, no config change)
-  plugins/hierarchy-guard           -> ~/.config/opencode/plugins/hierarchy-guard (auto-discovered, no config change)
 
 Refusal guards (read-only by default):
-  1. Writing is opt-in: only --apply writes anything. --check / default writes nothing.
+  1. Writing is opt-in. --check / default writes nothing.
   2. Refuse to drop live config (only when config management is enabled): before writing, the
      merged result is compared against the live file. If the merge would remove any mcp.servers
      entry (or top-level key) present live, the installer refuses, exits non-zero, writes nothing,
@@ -87,25 +88,31 @@ Examples:
 EOF
 }
 
-MODE="check"
+MODE=""
 ROLE_ARG=""
 FORCE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --check) MODE="check"; shift ;;
-    --dry-run) MODE="check"; shift ;;
-    --apply) MODE="apply"; shift ;;
+    --check|--dry-run|--apply|--uninstall|--retire-guard)
+      if [[ -n "$MODE" ]]; then echo "error: choose only one installer mode" >&2; exit 2; fi
+      MODE="${1#--}"
+      if [[ "$MODE" == "dry-run" ]]; then MODE="check"; fi
+      shift ;;
     --role)
       if [[ $# -lt 2 ]]; then echo "error: --role requires a name" >&2; exit 2; fi
       ROLE_ARG="$2"; shift 2 ;;
     --role=*) ROLE_ARG="${1#--role=}"; shift ;;
     --force) FORCE=1; shift ;;
-    --uninstall) MODE="uninstall"; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "error: unknown flag: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
+MODE="${MODE:-check}"
+if [[ "$MODE" == "retire-guard" && -n "$ROLE_ARG" ]]; then
+  echo "error: --retire-guard does not take a role" >&2
+  exit 2
+fi
 
 if ! command -v node >/dev/null 2>&1; then
   echo "error: node is required (opencode already requires it)" >&2
@@ -141,7 +148,7 @@ resolve_role() {
 
 ROLE="$(resolve_role)"
 
-if [[ "$CONFIG_MANAGED" -eq 1 && "$MODE" != "uninstall" ]]; then
+if [[ "$CONFIG_MANAGED" -eq 1 && ( "$MODE" == "apply" || "$MODE" == "check" ) ]]; then
   if [[ ! -f "$OVERLAYS_DIR/$ROLE.json" ]]; then
     echo "error: unknown role '$ROLE' (no overlays/$ROLE.json)" >&2
     echo "available roles:" >&2
@@ -291,8 +298,7 @@ check_link_drift() {
   local drill=0
   for pair in \
     "AGENTS.md:$HOME/.config/opencode/AGENTS.md:$REPO_ROOT/AGENTS.md" \
-    "tailshare-plugin:$TAILSHARE_PLUGIN_LINK:$TAILSHARE_PLUGIN_SRC" \
-    "hierarchy-guard-plugin:$HIERARCHY_GUARD_PLUGIN_LINK:$HIERARCHY_GUARD_PLUGIN_SRC"; do
+    "tailshare-plugin:$TAILSHARE_PLUGIN_LINK:$TAILSHARE_PLUGIN_SRC"; do
     local label="${pair%%:*}"
     local rest="${pair#*:}"
     local link="${rest%%:*}"
@@ -314,15 +320,28 @@ check_link_drift() {
 
 # Compare the literal link text, including any trailing newlines. Do not
 # resolve it: a dangling or relative symlink may belong to another installer.
-skill_link_matches() {
+link_matches() {
   local target
   target="$(readlink "$1" && printf .)" || return 1
   [[ "$target" == "$2"$'\n.' ]]
 }
 
+has_legacy_guard() {
+  [[ -L "$LEGACY_GUARD_LINK" ]] && link_matches "$LEGACY_GUARD_LINK" "$LEGACY_GUARD_SRC"
+}
+
+retire_guard() {
+  if has_legacy_guard; then
+    rm "$LEGACY_GUARD_LINK"
+    echo "removed legacy guard symlink: $LEGACY_GUARD_LINK"
+  else
+    echo "no legacy guard link owned by this checkout; nothing removed"
+  fi
+}
+
 guard_skill_link() {
   local link="$1"
-  if [[ -L "$link" ]] && ! skill_link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
+  if [[ -L "$link" ]] && ! link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
     echo "refusing to replace skill symlink: $link" >&2
     echo "Review the link and move it aside if you want this checkout to manage it." >&2
     return 1
@@ -336,7 +355,7 @@ check_skills_drift() {
     for dir in "${SKILL_LINK_DIRS[@]}"; do
       dst="$dir/$name"
       if [[ -L "$dst" ]]; then
-        if ! skill_link_matches "$dst" "$expected"; then
+        if ! link_matches "$dst" "$expected"; then
           cur="$(readlink "$dst" || true)"
           echo "drift detected: skill link $dst points at $cur, expected $expected"
           drift=1
@@ -394,6 +413,10 @@ do_check() {
     echo "config: not managed by this repo (no opencode.base.json / overlays/); $LIVE_FILE left alone"
   fi
 
+  if has_legacy_guard; then
+    echo "drift detected: legacy guard link present. Review permissions before --retire-guard."
+    drift=1
+  fi
   if ! check_link_drift; then drift=1; fi
   if ! check_skills_drift; then drift=1; fi
 
@@ -497,6 +520,10 @@ write_live_config() {
 
 do_apply() {
   guard_temporary_checkout
+  if has_legacy_guard; then
+    echo "legacy guard still installed. Review host permissions before using --retire-guard." >&2
+    return 1
+  fi
   # Check both destinations before changing config or creating any links.
   local link
   while IFS= read -r link; do
@@ -511,7 +538,6 @@ do_apply() {
   apply_skills
   link_file_apply "$REPO_ROOT/AGENTS.md" "$HOME/.config/opencode/AGENTS.md" "AGENTS.md"
   link_dir_apply "$TAILSHARE_PLUGIN_SRC" "$TAILSHARE_PLUGIN_LINK" "tailshare plugin"
-  link_dir_apply "$HIERARCHY_GUARD_PLUGIN_SRC" "$HIERARCHY_GUARD_PLUGIN_LINK" "hierarchy-guard plugin"
 
   if [[ "$CONFIG_MANAGED" -eq 1 && -n "$ROLE_ARG" ]]; then
     mkdir -p "$(dirname "$HOST_FILE")"
@@ -524,7 +550,11 @@ do_uninstall() {
   guard_temporary_checkout
   local removed=0
   local link cur
-  for link in "$HOME/.config/opencode/AGENTS.md" "$TAILSHARE_PLUGIN_LINK" "$HIERARCHY_GUARD_PLUGIN_LINK"; do
+  if has_legacy_guard; then
+    retire_guard
+    removed=1
+  fi
+  for link in "$HOME/.config/opencode/AGENTS.md" "$TAILSHARE_PLUGIN_LINK"; do
     if [[ -L "$link" ]]; then
       cur="$(readlink "$link" || true)"
       case "$cur" in
@@ -542,7 +572,7 @@ do_uninstall() {
   while IFS= read -r link; do
     if [[ -z "$link" ]]; then continue; fi
     if [[ -L "$link" ]]; then
-      if skill_link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
+      if link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
         rm "$link"
         echo "removed skill symlink: $link"
         removed=1
@@ -564,4 +594,5 @@ case "$MODE" in
   check) do_check ;;
   apply) do_apply ;;
   uninstall) do_uninstall ;;
+  retire-guard) guard_temporary_checkout; retire_guard ;;
 esac
