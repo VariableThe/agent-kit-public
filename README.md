@@ -22,8 +22,8 @@ test/                     offline tests for the policy, revert script, plugins
 
 ## Install
 
-Requirements: `git` and `bash`. Optional: Node 20+ (plugins, tests, token
-budget), Python 3.9+ (a handful of skills).
+Requirements: `git`, `bash` and Node.js (the package specifies 22.5 or newer).
+Some skills also need Python.
 
 ```bash
 git clone https://github.com/VariableThe/agent-kit-public.git ~/agent-kit
@@ -46,11 +46,16 @@ Skills are also linked into `~/.agents/skills/` (created if missing).
 
 The installer is deliberately conservative:
 
-- Nothing is written without `--apply`.
-- It refuses to touch an existing `~/.config/opencode/opencode.json` that looks
-  live, rather than merging into it.
-- It refuses to run from a temporary directory unless `--force` is given, so a
-  stray copy under `/tmp` cannot take over your config.
+- `--check` reports drift without changing your setup. Exit 1 is expected
+  on first install when links are missing.
+- `--apply` checks both skill locations before writing. A symlink that does
+  not point to the exact expected target stops the install, even if the
+  link is broken or you pass `--force`. Check its owner before moving it
+  aside. Real files and directories at skill destinations are skipped.
+- `--uninstall` removes a skill link only if its target matches that skill
+  in this checkout. A link to a different skill stays in place.
+- Linked Git worktrees and paths under `worktrees/` require `--force`.
+  Use a permanent clone so the links keep working.
 - **Config management is optional and off by default.** This public repo ships
   no `opencode.base.json` and no `overlays/`, so the installer links rules,
   skills and plugins and reports `config: not managed by this repo`. Your
@@ -143,7 +148,7 @@ if present.
 
 ```bash
 npm run check          # syntax-check plugins and scripts
-npm test               # plugin and policy tests (node --test)
+npm test               # plugins, policy and installer (disposable HOME)
 npm run test:python    # python tests inside skills/
 npm run test:revert    # revert script against a throwaway HOME
 npm run test:split     # no Windows-executable delta in this change set

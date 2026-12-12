@@ -77,6 +77,8 @@ Refusal guards (read-only by default):
      (git rev-parse --git-dir differs from --git-common-dir) or lives under a worktrees
      directory, the installer refuses unless --force, because symlinks into a worktree
      dangle once the worktree is removed.
+  4. Refuse --apply before writing if any skill symlink points elsewhere.
+     Even --force does not take over existing skill links.
 
 Examples:
   ./install.sh --check
@@ -310,6 +312,23 @@ check_link_drift() {
   return "$drill"
 }
 
+# Compare the literal link text, including any trailing newlines. Do not
+# resolve it: a dangling or relative symlink may belong to another installer.
+skill_link_matches() {
+  local target
+  target="$(readlink "$1" && printf .)" || return 1
+  [[ "$target" == "$2"$'\n.' ]]
+}
+
+guard_skill_link() {
+  local link="$1"
+  if [[ -L "$link" ]] && ! skill_link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
+    echo "refusing to replace skill symlink: $link" >&2
+    echo "Review the link and move it aside if you want this checkout to manage it." >&2
+    return 1
+  fi
+}
+
 check_skills_drift() {
   local drift=0 name dir dst expected cur
   while IFS= read -r name; do
@@ -317,8 +336,8 @@ check_skills_drift() {
     for dir in "${SKILL_LINK_DIRS[@]}"; do
       dst="$dir/$name"
       if [[ -L "$dst" ]]; then
-        cur="$(readlink "$dst" || true)"
-        if [[ "$cur" != "$expected" ]]; then
+        if ! skill_link_matches "$dst" "$expected"; then
+          cur="$(readlink "$dst" || true)"
           echo "drift detected: skill link $dst points at $cur, expected $expected"
           drift=1
         fi
@@ -335,21 +354,15 @@ check_skills_drift() {
 }
 
 apply_skills() {
-  local name dir dst expected cur
+  local name dir dst expected
   while IFS= read -r name; do
     expected="$SKILLS_DIR/$name"
     for dir in "${SKILL_LINK_DIRS[@]}"; do
       dst="$dir/$name"
       mkdir -p "$dir"
       if [[ -L "$dst" ]]; then
-        cur="$(readlink "$dst" || true)"
-        if [[ "$cur" == "$expected" ]]; then
-          echo "ok skill $name -> $dst"
-        else
-          rm "$dst"
-          ln -s "$expected" "$dst"
-          echo "updated skill $name -> $dst"
-        fi
+        guard_skill_link "$dst"
+        echo "ok skill $name -> $dst"
       elif [[ -e "$dst" ]]; then
         echo "warning: skipping $dst: real file/dir exists, not overwriting" >&2
       else
@@ -484,6 +497,11 @@ write_live_config() {
 
 do_apply() {
   guard_temporary_checkout
+  # Check both destinations before changing config or creating any links.
+  local link
+  while IFS= read -r link; do
+    guard_skill_link "$link"
+  done < <(list_skill_links)
   if [[ "$CONFIG_MANAGED" -eq 1 ]]; then
     write_live_config
   else
@@ -524,15 +542,13 @@ do_uninstall() {
   while IFS= read -r link; do
     if [[ -z "$link" ]]; then continue; fi
     if [[ -L "$link" ]]; then
-      cur="$(readlink "$link" || true)"
-      case "$cur" in
-        "$SKILLS_DIR"/*)
-          rm "$link"
-          echo "removed skill symlink: $link"
-          removed=1
-          ;;
-        *) echo "keeping $link (points outside repo: $cur)" ;;
-      esac
+      if skill_link_matches "$link" "$SKILLS_DIR/${link##*/}"; then
+        rm "$link"
+        echo "removed skill symlink: $link"
+        removed=1
+      else
+        echo "keeping $link (different skill target)"
+      fi
     fi
   done <<EOF
 $link_lines
