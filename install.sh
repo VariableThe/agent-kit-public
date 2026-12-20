@@ -222,13 +222,20 @@ list_skills() {
   done | sort
 }
 
+# Collect the names before printing, so that no child process is left to
+# exit mid-list. do_apply reads this list through a process substitution:
+# there, bash 3.2 (macOS) fails a printf that SIGCHLD interrupts while the
+# pipe is full, and set -e then ends the list early, before the preflight
+# has seen every link.
 list_skill_links() {
-  local name dir
+  local names name dir
+  names="$(list_skills)"
   while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
     for dir in "${SKILL_LINK_DIRS[@]}"; do
       printf '%s/%s\n' "$dir" "$name"
     done
-  done < <(list_skills)
+  done <<<"$names"
 }
 
 # link_file_apply <repo_file> <link_path> <label>
