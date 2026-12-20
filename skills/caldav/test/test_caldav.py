@@ -46,6 +46,73 @@ EVENT_ICS_2 = (
     "END:VCALENDAR\r\n"
 )
 
+# Stored in UTC with no TZID parameter, as many clients write events.
+# 03:30-04:30 UTC is 09:00-10:00 in Asia/Kolkata.
+EVENT_ICS_UTC = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:utc-event@agentkit\r\n"
+    "SUMMARY:UTC Standup\r\n"
+    "DTSTART:20261030T033000Z\r\n"
+    "DTEND:20261030T043000Z\r\n"
+    "DTSTAMP:20261030T000000Z\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+# 09:00-10:00 in London on 2026-10-30 (GMT) is 14:30-15:30 in Asia/Kolkata.
+EVENT_ICS_LONDON = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:london-event@agentkit\r\n"
+    "SUMMARY:London Sync\r\n"
+    "DTSTART;TZID=Europe/London:20261030T090000\r\n"
+    "DTEND;TZID=Europe/London:20261030T100000\r\n"
+    "DTSTAMP:20261030T000000Z\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+# The VTIMEZONE follows the VEVENT, and its STANDARD part has a DTSTART of
+# its own that is not the event's start (15:00-16:00 in Asia/Kolkata).
+EVENT_ICS_TZ_AFTER = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:tz-after-event@agentkit\r\n"
+    "SUMMARY:Lab Review\r\n"
+    "DTSTART;TZID=Asia/Kolkata:20261030T150000\r\n"
+    "DTEND;TZID=Asia/Kolkata:20261030T160000\r\n"
+    "DTSTAMP:20261030T000000Z\r\n"
+    "END:VEVENT\r\n"
+    "BEGIN:VTIMEZONE\r\n"
+    "TZID:Asia/Kolkata\r\n"
+    "BEGIN:STANDARD\r\n"
+    "TZNAME:IST\r\n"
+    "TZOFFSETFROM:+0530\r\n"
+    "TZOFFSETTO:+0530\r\n"
+    "DTSTART:19700101T000000\r\n"
+    "END:STANDARD\r\n"
+    "END:VTIMEZONE\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+# An all-day event; its start has no time zone.
+EVENT_ICS_ALL_DAY = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:all-day-event@agentkit\r\n"
+    "SUMMARY:Holiday\r\n"
+    "DTSTART;VALUE=DATE:20261030\r\n"
+    "DTEND;VALUE=DATE:20261031\r\n"
+    "DTSTAMP:20261030T000000Z\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
 
 class _CaldavHandler(BaseHTTPRequestHandler):
     events: dict[str, bytes] = {}
@@ -197,6 +264,76 @@ class TestCaldavSkill(unittest.TestCase):
     def test_invalid_flags(self):
         cp = subprocess.run([sys.executable, str(SCRIPT), "create"], capture_output=True, text=True)
         self.assertEqual(cp.returncode, 2)
+
+    def _only(self, uid, ics):
+        _CaldavHandler.events.clear()
+        _CaldavHandler.events[uid] = ics.encode("utf-8")
+
+    def test_utc_event_is_listed(self):
+        self._only("utc-event", EVENT_ICS_UTC)
+        cp = _run(["list", "--from", "2026-10-30T00:00:00+05:30", "--to", "2026-10-30T23:59:59+05:30"], self.port)
+        self.assertIn("UTC Standup", cp.stdout)
+        self.assertIn("Events: 1", cp.stdout)
+
+    def test_freebusy_sees_utc_event(self):
+        self._only("utc-event", EVENT_ICS_UTC)
+        cp = _run(["freebusy", "--from", "2026-10-30T09:30:00+05:30", "--to", "2026-10-30T10:30:00+05:30"], self.port)
+        self.assertIn("free: no", cp.stdout)
+        self.assertIn("UTC Standup", cp.stdout)
+
+    def test_create_converts_offset_to_kolkata(self):
+        _CaldavHandler.events.clear()
+        _run(["create", "--uid", "offset-event", "--summary", "Call",
+              "--start", "2026-11-01T09:00:00+00:00", "--end", "2026-11-01T10:00:00+00:00"], self.port)
+        ics = _CaldavHandler.events["offset-event"].decode("utf-8")
+        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261101T143000", ics)
+        self.assertIn("DTEND;TZID=Asia/Kolkata:20261101T153000", ics)
+
+    def test_update_keeps_utc_event_time(self):
+        self._only("utc-event", EVENT_ICS_UTC)
+        _run(["update", "--uid", "utc-event", "--summary", "Renamed"], self.port)
+        ics = _CaldavHandler.events["utc-event"].decode("utf-8")
+        self.assertIn("SUMMARY:Renamed", ics)
+        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261030T090000", ics)
+        self.assertIn("DTEND;TZID=Asia/Kolkata:20261030T100000", ics)
+
+    def test_update_keeps_other_zone_time(self):
+        try:
+            import zoneinfo
+            zoneinfo.ZoneInfo("Europe/London")
+        except Exception:
+            self.skipTest("no time zone database")
+        self._only("london-event", EVENT_ICS_LONDON)
+        _run(["update", "--uid", "london-event", "--summary", "Renamed"], self.port)
+        ics = _CaldavHandler.events["london-event"].decode("utf-8")
+        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261030T143000", ics)
+        self.assertIn("DTEND;TZID=Asia/Kolkata:20261030T153000", ics)
+
+    def test_vtimezone_after_event_keeps_event_time(self):
+        self._only("tz-after-event", EVENT_ICS_TZ_AFTER)
+        cp = _run(["list", "--from", "2026-10-30T00:00:00+05:30", "--to", "2026-10-30T23:59:59+05:30"], self.port)
+        self.assertIn("2026-10-30T15:00:00", cp.stdout)
+        self.assertIn("Events: 1", cp.stdout)
+        cp = _run(["freebusy", "--from", "2026-10-30T09:00:00+05:30", "--to", "2026-10-30T10:00:00+05:30"], self.port)
+        self.assertIn("free: yes", cp.stdout)
+        _run(["update", "--uid", "tz-after-event", "--summary", "Renamed"], self.port)
+        ics = _CaldavHandler.events["tz-after-event"].decode("utf-8")
+        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261030T150000", ics)
+
+    def test_list_utc_and_all_day_events(self):
+        self._only("utc-event", EVENT_ICS_UTC)
+        _CaldavHandler.events["all-day-event"] = EVENT_ICS_ALL_DAY.encode("utf-8")
+        cp = _run(["list"], self.port)
+        self.assertIn("UTC Standup", cp.stdout)
+        self.assertIn("Holiday", cp.stdout)
+        self.assertIn("Events: 2", cp.stdout)
+
+    def test_list_tzid_and_all_day_events(self):
+        _CaldavHandler.events["all-day-event"] = EVENT_ICS_ALL_DAY.encode("utf-8")
+        cp = _run(["list"], self.port)
+        self.assertIn("Math Class", cp.stdout)
+        self.assertIn("Holiday", cp.stdout)
+        self.assertIn("Events: 3", cp.stdout)
 
 
 if __name__ == "__main__":

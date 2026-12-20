@@ -130,8 +130,19 @@ def _parse_ics(ics: str) -> dict[str, str | None]:
             lines.append(raw)
     out: dict[str, str | None] = {"summary": None, "dtstart": None, "dtend": None,
                                    "uid": None, "location": None, "tzstart": None, "tzend": None}
+    # Read DTSTART/DTEND only directly inside the VEVENT: the STANDARD and
+    # DAYLIGHT parts of a VTIMEZONE have their own DTSTART, and a client may
+    # write the VTIMEZONE after the VEVENT.
+    components: list[str] = []
     for line in lines:
-        if line.startswith("SUMMARY:"):
+        if line.startswith("BEGIN:"):
+            components.append(line[len("BEGIN:"):].strip())
+        elif line.startswith("END:"):
+            if components:
+                components.pop()
+        elif line.startswith(("DTSTART", "DTEND")) and components[-1:] != ["VEVENT"]:
+            continue
+        elif line.startswith("SUMMARY:"):
             out["summary"] = line.split(":", 1)[1]
         elif line.startswith("UID:"):
             out["uid"] = line.split(":", 1)[1]
@@ -158,9 +169,10 @@ def _parse_ics(ics: str) -> dict[str, str | None]:
                 out["dtend"] = val
             else:
                 out["dtend"] = rest
-        elif line == "DTSTART:" and len(line) > 8:
+        elif line.startswith("DTSTART:"):
+            # DTSTART:20261030T033000Z (UTC) or a floating local time
             out["dtstart"] = line.split(":", 1)[1]
-        elif line == "DTEND:" and len(line) > 6:
+        elif line.startswith("DTEND:"):
             out["dtend"] = line.split(":", 1)[1]
     return out
 
@@ -171,11 +183,14 @@ def _build_ics(summary: str, uid: str, start_iso: str, end_iso: str,
     stamp = dt.strftime("%Y%m%dT%H%M%SZ")
     start = datetime.fromisoformat(start_iso)
     end = datetime.fromisoformat(end_iso)
-    # Use local time format if offset present, else assume Asia/Kolkata
+    # Assume Asia/Kolkata when no offset is given; convert any other offset,
+    # because the event is written with TZID=Asia/Kolkata.
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
     if end.tzinfo is None:
         end = end.replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    start = start.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    end = end.astimezone(timezone(timedelta(hours=5, minutes=30)))
     tz = getattr(start.tzinfo, "key", None) or "Asia/Kolkata"
     start_s = start.strftime("%Y%m%dT%H%M%S")
     end_s = end.strftime("%Y%m%dT%H%M%S")
@@ -222,7 +237,12 @@ def _list_events(url: str, user: str, password: str) -> list[dict]:
                 "end": end_dt,
                 "location": parsed.get("location") or "",
             })
-    events.sort(key=lambda e: (e["start"] is None, e["start"] or datetime.min.replace(tzinfo=timezone.utc)))
+    # Sort on the UTC instant: all-day and floating starts are naive, the others
+    # are aware, and the two cannot be compared directly. A naive start is read
+    # as local time here, as the commands below do.
+    events.sort(key=lambda e: (e["start"] is None,
+                               e["start"].astimezone(timezone.utc) if e["start"]
+                               else datetime.min.replace(tzinfo=timezone.utc)))
     return events
 
 
@@ -298,6 +318,14 @@ def cmd_create(args: argparse.Namespace) -> None:
     print(f"Created {args.summary} ({uid})")
 
 
+def _stored_iso(val: str | None, tzname: str | None) -> str:
+    """ISO text for a stored DTSTART/DTEND value, keeping its UTC marker or TZID."""
+    if not val:
+        return ""
+    dt = _ics_dt_to_datetime(val, tzname)
+    return dt.isoformat() if dt else val
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     url, user, password = _load_creds()
     event_url = url + args.uid + ".ics"
@@ -307,8 +335,8 @@ def cmd_update(args: argparse.Namespace) -> None:
         raise CaldavError(f"event not found: {args.uid}") from exc
     parsed = _parse_ics(old)
     summary = args.summary if args.summary is not None else (parsed.get("summary") or "")
-    start = args.start if args.start is not None else (parsed.get("dtstart") or "")
-    end = args.end if args.end is not None else (parsed.get("dtend") or "")
+    start = args.start if args.start is not None else _stored_iso(parsed.get("dtstart"), parsed.get("tzstart"))
+    end = args.end if args.end is not None else _stored_iso(parsed.get("dtend"), parsed.get("tzend"))
     loc = args.location if args.location is not None else (parsed.get("location") or "")
     if not summary or not start or not end:
         raise CaldavError("cannot update: missing summary/start/end after merge")
