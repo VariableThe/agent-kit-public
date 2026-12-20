@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -62,7 +62,7 @@ test("reapply is idempotent and uninstall keeps a link to a different skill", (t
   assert.equal(run("--check").status, 0);
   const link = join(home, roots[0], "data-csv");
   const other = join(repo, "skills", "workstation");
-  rmSync(link);
+  unlinkSync(link);
   symlinkSync(other, link);
   assert.equal(run("--uninstall").status, 0);
   assert.equal(readlinkSync(link), other);
@@ -115,7 +115,7 @@ test("keep unrelated links and real directories at the old plugin path", (t) => 
     assert.equal(run(mode).status, 0);
     assert.equal(readlinkSync(link), other);
   }
-  rmSync(link);
+  unlinkSync(link);
   mkdirSync(link);
   assert.equal(run("--retire-guard").status, 0);
   assert.ok(lstatSync(link).isDirectory());
