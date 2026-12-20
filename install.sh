@@ -320,10 +320,12 @@ check_link_drift() {
 
 # Compare the literal link text, including any trailing newlines. Do not
 # resolve it: a dangling or relative symlink may belong to another installer.
+# -n drops readlink's own line terminator, which BSD readlink leaves out when
+# the target already ends in a newline.
 link_matches() {
   local target
-  target="$(readlink "$1" && printf .)" || return 1
-  [[ "$target" == "$2"$'\n.' ]]
+  target="$(readlink -n "$1" && printf .)" || return 1
+  [[ "$target" == "$2." ]]
 }
 
 has_legacy_guard() {
