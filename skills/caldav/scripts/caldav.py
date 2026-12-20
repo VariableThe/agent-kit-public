@@ -20,6 +20,7 @@ import base64
 import configparser
 import email.utils
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -318,29 +319,150 @@ def cmd_create(args: argparse.Namespace) -> None:
     print(f"Created {args.summary} ({uid})")
 
 
-def _stored_iso(val: str | None, tzname: str | None) -> str:
-    """ISO text for a stored DTSTART/DTEND value, keeping its UTC marker or TZID."""
-    if not val:
-        return ""
-    dt = _ics_dt_to_datetime(val, tzname)
-    return dt.isoformat() if dt else val
+_CONTENT_LINE = re.compile(r'((?:[^":]|"[^"]*")*):(.*)')
+_RECURRENCE = {"RRULE", "RDATE", "EXDATE", "EXRULE", "RECURRENCE-ID"}
+
+
+def _updated_time(iso: str, previous_value: str, header: str) -> str:
+    """Interpret new input as before, but write it in the field's existing zone."""
+    try:
+        # Normalize Z for Python versions whose fromisoformat only knows +00:00.
+        dt = datetime.fromisoformat(iso[:-1] + "+00:00" if iso.endswith("Z") else iso)
+    except ValueError:
+        raise CaldavError("invalid ISO date or time for update") from None
+    local = timezone(timedelta(hours=5, minutes=30))
+    dt = dt if dt.tzinfo else dt.replace(tzinfo=local)
+    if previous_value.endswith("Z"):
+        return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    tzid = re.search(r';TZID=("[^"]+"|[^;]+)(?:;|$)', header, re.IGNORECASE)
+    if tzid:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            local = ZoneInfo(tzid[1].strip('"'))
+        except (ZoneInfoNotFoundError, ValueError):
+            raise CaldavError("unsupported time zone for rescheduling; use the calendar app") from None
+    local_dt = dt.astimezone(local)
+    if local_dt.fold:
+        raise CaldavError("ambiguous time for rescheduling; use the calendar app")
+    return local_dt.strftime("%Y%m%dT%H%M%S")
+
+
+def _patch_ics(ics: str, fields: dict[str, str | None]) -> str:
+    """Patch only requested properties of the master VEVENT, keeping all other bytes."""
+    originals: list[str] = []
+    logical: list[str] = []
+    # iCalendar folds a content line by using a space or tab after the newline.
+    for line in re.findall(r"[^\r\n]*(?:\r\n|\n|\r|$)", ics):
+        if not line:
+            continue
+        if line.startswith((" ", "\t")) and logical:
+            originals[-1] += line
+            logical[-1] += line[1:].rstrip("\r\n")
+        else:
+            originals.append(line)
+            logical.append(line.rstrip("\r\n"))
+
+    components: list[str] = []
+    events: list[tuple[dict[str, list[int]], int]] = []
+    props: dict[str, list[int]] = {}
+    parsed: dict[int, tuple[str, str]] = {}
+    event_path = ["VCALENDAR", "VEVENT"]
+    for index, line in enumerate(logical):
+        match = _CONTENT_LINE.fullmatch(line)
+        if not match:
+            continue
+        header, value = match.groups()
+        name = header.partition(";")[0].upper()
+        if name == "BEGIN":
+            components.append(value.upper())
+            if components == event_path:
+                props = {}
+        elif name == "END":
+            if not components or components[-1] != value.upper():
+                raise CaldavError("cannot update a malformed calendar resource")
+            if components == event_path:
+                events.append((props, index))
+            components.pop()
+        elif components == event_path:
+            props.setdefault(name, []).append(index)
+            parsed[index] = (header, value)
+    masters = [(props, end) for props, end in events if "RECURRENCE-ID" not in props]
+    if components or len(masters) != 1:
+        raise CaldavError("cannot identify one master event to update")
+    props, end_index = masters[0]
+    if len(events) > 1:
+        # Only a master and its detached instances may share a resource.
+        uids = [parsed[index][1] for event, _ in events for index in event.get("UID", [])]
+        if any(len(event.get("UID", [])) != 1 for event, _ in events) or len(set(uids)) != 1:
+            raise CaldavError("cannot update a resource containing different event UIDs")
+
+    timing = {"DTSTART", "DTEND"}
+    if any(fields[name] is not None for name in timing):
+        if len(events) > 1 or _RECURRENCE.intersection(props):
+            raise CaldavError("cannot reschedule a recurring event; use the calendar app")
+        if "DURATION" in props or any(
+            re.fullmatch(r"\d{8}", parsed[index][1])
+            for name in timing for index in props.get(name, [])
+        ):
+            raise CaldavError("cannot reschedule an all-day or duration-based event; use the calendar app")
+
+    for name, value in fields.items():
+        if value is None:
+            continue
+        indices = props.get(name, [])
+        if len(indices) > 1:
+            raise CaldavError(f"cannot safely update repeated {name} properties")
+        if name == "LOCATION" and not value:
+            if indices:
+                originals[indices[0]] = ""
+            continue
+
+        index = indices[0] if indices else end_index
+        header, previous_value = parsed.get(index, (name, ""))
+        if name in timing:
+            if not indices:
+                # Make a new start/end property use the other endpoint's
+                # representation where possible.
+                other = props.get("DTEND" if name == "DTSTART" else "DTSTART", [])
+                if other:
+                    old_header, previous_value = parsed[other[0]]
+                    _, sep, params = old_header.partition(";")
+                    header = name + sep + params
+                else:
+                    header = name + ";TZID=Asia/Kolkata"
+            value = _updated_time(value, previous_value, header)
+        else:
+            value = value.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+            value = value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+        original = originals[index]
+        ending = "\r\n" if original.endswith("\r\n") else ("\r" if original.endswith("\r") else "\n")
+        new = f"{header}:{value}{ending}"
+        originals[index] = new if indices else new + originals[index]
+
+    return "".join(originals)
 
 
 def cmd_update(args: argparse.Namespace) -> None:
     url, user, password = _load_creds()
     event_url = url + args.uid + ".ics"
     try:
-        old = _request(event_url, "GET", user=user, password=password).decode("utf-8", "replace")
+        old = _request(event_url, "GET", user=user, password=password).decode("utf-8")
+    except UnicodeDecodeError:
+        raise CaldavError("cannot update calendar data that is not UTF-8") from None
     except CaldavError as exc:
         raise CaldavError(f"event not found: {args.uid}") from exc
-    parsed = _parse_ics(old)
-    summary = args.summary if args.summary is not None else (parsed.get("summary") or "")
-    start = args.start if args.start is not None else _stored_iso(parsed.get("dtstart"), parsed.get("tzstart"))
-    end = args.end if args.end is not None else _stored_iso(parsed.get("dtend"), parsed.get("tzend"))
-    loc = args.location if args.location is not None else (parsed.get("location") or "")
-    if not summary or not start or not end:
-        raise CaldavError("cannot update: missing summary/start/end after merge")
-    ics = _build_ics(summary, args.uid, str(start), str(end), loc or None)
+    if args.summary == "":
+        raise CaldavError("summary must not be empty")
+    ics = _patch_ics(old, {
+        "SUMMARY": args.summary,
+        "DTSTART": args.start,
+        "DTEND": args.end,
+        "LOCATION": args.location,
+    })
+    if ics == old:
+        print(f"No changes to {args.uid}")
+        return
     _request(event_url, "PUT", user=user, password=password,
              body=ics.encode("utf-8"), headers={"Content-Type": "text/calendar; charset=utf-8"})
     print(f"Updated {args.uid}")

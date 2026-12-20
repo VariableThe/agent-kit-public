@@ -294,8 +294,7 @@ class TestCaldavSkill(unittest.TestCase):
         _run(["update", "--uid", "utc-event", "--summary", "Renamed"], self.port)
         ics = _CaldavHandler.events["utc-event"].decode("utf-8")
         self.assertIn("SUMMARY:Renamed", ics)
-        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261030T090000", ics)
-        self.assertIn("DTEND;TZID=Asia/Kolkata:20261030T100000", ics)
+        self.assertEqual(ics, EVENT_ICS_UTC.replace("UTC Standup", "Renamed"))
 
     def test_update_keeps_other_zone_time(self):
         try:
@@ -306,8 +305,51 @@ class TestCaldavSkill(unittest.TestCase):
         self._only("london-event", EVENT_ICS_LONDON)
         _run(["update", "--uid", "london-event", "--summary", "Renamed"], self.port)
         ics = _CaldavHandler.events["london-event"].decode("utf-8")
-        self.assertIn("DTSTART;TZID=Asia/Kolkata:20261030T143000", ics)
-        self.assertIn("DTEND;TZID=Asia/Kolkata:20261030T153000", ics)
+        self.assertEqual(ics, EVENT_ICS_LONDON.replace("London Sync", "Renamed"))
+
+    def test_update_preserves_every_untouched_property_and_override(self):
+        alarm = (
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\n"
+            "SUMMARY:Alarm title\r\nDESCRIPTION:Reminder\r\n"
+            "TRIGGER:-PT5M\r\nEND:VALARM\r\n"
+        )
+        master = EVENT_ICS_UTC.replace("SUMMARY:UTC Standup\r\n", "SUMMARY:UTC\r\n\t Standup\r\n")
+        master = master.replace(
+            "END:VEVENT\r\n",
+            "RRULE:FREQ=WEEKLY;COUNT=10\r\n"
+            "EXDATE:20261106T033000Z\r\n"
+            "DESCRIPTION:Retain this folded\r\n note.\r\n"
+            + alarm + "END:VEVENT\r\n",
+        )
+        override = (
+            "BEGIN:VEVENT\r\nUID:utc-event@agentkit\r\n"
+            "RECURRENCE-ID:20261113T033000Z\r\n"
+            "SUMMARY:Override title\r\nDTSTART:20261113T050000Z\r\n"
+            "DTEND:20261113T060000Z\r\nEND:VEVENT\r\n"
+        )
+        old = master.replace("END:VCALENDAR", override + "END:VCALENDAR")
+        self._only("utc-event", old)
+        _run(["update", "--uid", "utc-event", "--summary", "Renamed, still recurring"], self.port)
+        saved = _CaldavHandler.events["utc-event"].decode("utf-8")
+        self.assertEqual(saved, old.replace("SUMMARY:UTC\r\n\t Standup", r"SUMMARY:Renamed\, still recurring"))
+
+    def test_refuses_recurring_reschedule_without_replacing_resource(self):
+        old = EVENT_ICS_UTC.replace("END:VEVENT", "RRULE:FREQ=WEEKLY\r\nEND:VEVENT")
+        self._only("utc-event", old)
+        cp = _run(["update", "--uid", "utc-event", "--start", "2026-10-30T09:45:00+05:30"], self.port, check=False)
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("cannot reschedule a recurring event", cp.stderr)
+        self.assertEqual(_CaldavHandler.events["utc-event"], old.encode("utf-8"))
+
+    def test_update_all_day_title_preserves_date_properties(self):
+        self._only("all-day-event", EVENT_ICS_ALL_DAY)
+        _run(["update", "--uid", "all-day-event", "--summary", "Day off"], self.port)
+        self.assertEqual(_CaldavHandler.events["all-day-event"], EVENT_ICS_ALL_DAY.replace("Holiday", "Day off").encode())
+
+    def test_update_explicit_start_preserves_utc_representation(self):
+        self._only("utc-event", EVENT_ICS_UTC)
+        _run(["update", "--uid", "utc-event", "--start", "2026-10-30T09:15:00+05:30"], self.port)
+        self.assertEqual(_CaldavHandler.events["utc-event"], EVENT_ICS_UTC.replace("T033000Z", "T034500Z").encode())
 
     def test_vtimezone_after_event_keeps_event_time(self):
         self._only("tz-after-event", EVENT_ICS_TZ_AFTER)
