@@ -22,8 +22,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Verify revert with synthetic temporary Windows paths
-        shell: ${{ matrix.shell }}
+      - name: Verify synthetic temporary fixtures with Windows PowerShell 5.1
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\test\revert-hierarchy.windows.test.ps1 -FixtureParent $env:RUNNER_TEMP -RequireWindows
+      - name: Verify synthetic temporary fixtures with PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           & .\test\revert-hierarchy.windows.test.ps1 -FixtureParent $env:RUNNER_TEMP -RequireWindows
