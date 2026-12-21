@@ -43,12 +43,16 @@ name.
 | `today` | Events for the local calendar day (Asia/Kolkata). |
 | `upcoming [--days N]` | Events from now through N days (default 7). |
 | `create --summary S --start ISO --end ISO [--location L]` | Create a new event. |
-| `update --uid U [--summary S] [--start ISO] [--end ISO] [--location L]` | Rewrite an event. |
+| `update --uid U [--summary S] [--start ISO] [--end ISO] [--location L]` | Update the supplied event fields. |
 | `delete --uid U` | Remove an event. |
 | `freebusy --from ISO --to ISO` | Return whether the window is free and list conflicts. |
 
 All times are printed in the event's original timezone, then converted to
 UTC for filtering.
+
+`update` changes only the supplied fields on the master event. Other properties,
+alarms, and recurrence exceptions stay intact. Use the calendar app to change the
+timing of recurring, all-day, or duration-based events.
 
 ```sh
 S=scripts/caldav.py

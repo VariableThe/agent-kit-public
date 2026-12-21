@@ -1,7 +1,7 @@
 # agent-kit
 
 A portable agent setup you can install into your own home directory: global
-rules, a skills library, two OpenCode plugins, an opt-in installer, and offline
+rules, a skills library, the Tailshare plugin, an opt-in installer, and offline
 checks that keep the tree honest.
 
 Everything here is files on disk. Nothing contacts a service, mints a token, or
@@ -12,8 +12,7 @@ writes to your config until you run something yourself.
 ```
 AGENTS.md                 global rules, installed as ~/.config/opencode/AGENTS.md
 install.sh                opt-in installer (--check / --apply / --uninstall)
-docs/                     hierarchy notes, MCP integration notes, token budget
-plugins/hierarchy-guard/  model-routing and delegation-depth guard for OpenCode
+docs/                     MCP integration notes, token budget, legacy notes
 plugins/tailshare/        rewrites loopback URLs in replies to shareable ones
 scripts/                  token measurement, revert scripts, release/secret checks
 skills/                   the skill library (one directory per skill)
@@ -22,8 +21,8 @@ test/                     offline tests for the policy, revert script, plugins
 
 ## Install
 
-Requirements: `git` and `bash`. Optional: Node 20+ (plugins, tests, token
-budget), Python 3.9+ (a handful of skills).
+Requirements: `git`, `bash` and Node.js (the package specifies 22.5 or newer).
+Some skills also need Python.
 
 ```bash
 git clone https://github.com/VariableThe/agent-kit-public.git ~/agent-kit
@@ -39,23 +38,48 @@ What `--apply` links into `~/.config/opencode/`:
 | --- | --- |
 | `AGENTS.md` | `~/.config/opencode/AGENTS.md` |
 | each `skills/<name>/` | `~/.config/opencode/skills/<name>` |
-| `plugins/hierarchy-guard/` | `~/.config/opencode/plugins/hierarchy-guard` |
 | `plugins/tailshare/` | `~/.config/opencode/plugins/tailshare` |
 
 Skills are also linked into `~/.agents/skills/` (created if missing).
 
 The installer is deliberately conservative:
 
-- Nothing is written without `--apply`.
-- It refuses to touch an existing `~/.config/opencode/opencode.json` that looks
-  live, rather than merging into it.
-- It refuses to run from a temporary directory unless `--force` is given, so a
-  stray copy under `/tmp` cannot take over your config.
+- `--check` reports drift without changing your setup. Exit 1 is expected
+  on first install when links are missing.
+- `--apply` checks both skill locations before writing. A symlink that does
+  not point to the exact expected target stops the install, even if the
+  link is broken or you pass `--force`. Check its owner before moving it
+  aside. Real files and directories at skill destinations are skipped.
+- `--uninstall` removes a skill link only if its target matches that skill
+  in this checkout. A link to a different skill stays in place.
+- Linked Git worktrees and paths under `worktrees/` require `--force`.
+  Use a permanent clone so the links keep working.
 - **Config management is optional and off by default.** This public repo ships
   no `opencode.base.json` and no `overlays/`, so the installer links rules,
-  skills and plugins and reports `config: not managed by this repo`. Your
+  skills and Tailshare and reports `config: not managed by this repo`. Your
   `opencode.json` is left alone. `--role` needs those overlay files and will
   say so instead of guessing.
+
+## Upgrading an older installation
+
+New installations use the host's agent settings. The installer no longer
+links Hierarchy Guard or requires a specific roster. The old plugin also
+enforced permission checks. Review your host's effective permissions before
+removing it, especially for read-only agents.
+
+If `./install.sh --check` reports the old link, normal apply stops rather
+than disabling those checks silently. Once you have reviewed your setup:
+
+```bash
+./install.sh --retire-guard
+./install.sh --check
+```
+
+Retirement removes only a symlink pointing to this checkout's exact old
+plugin path. It leaves other links, directories, skills and configuration
+alone. Restart OpenCode and verify permissions. If other drift remains,
+review it before applying changes. The older full revert scripts also
+change agent settings and remove other links; don't use them for this step.
 
 ## Skills
 
@@ -110,13 +134,7 @@ per-skill source and license. `repo` means it was written here.
 Skills marked upstream keep their original `LICENSE.txt` or `LICENSE` next to
 the skill. Do not strip those files when copying a skill elsewhere.
 
-## Plugins
-
-**`hierarchy-guard`** — an OpenCode plugin that reads the permission and
-subagent calls and enforces two policies: which models a given agent may run
-on, and how deep delegation may go. It fails closed: an unknown agent, an
-unresolvable model, or a dispatch whose target cannot be verified is blocked
-rather than allowed. See [plugins/hierarchy-guard/README.md](plugins/hierarchy-guard/README.md).
+## Plugin
 
 **`tailshare`** — rewrites loopback URLs (`localhost`, `127.0.0.1`, `0.0.0.0`,
 `::1`) in a reply so you do not hand someone an address only you can reach. It
@@ -124,14 +142,14 @@ expects a `tailshare` CLI on `PATH`; this repo does not ship that CLI, and
 without it the plugin reports the URL as local instead of inventing a public
 one.
 
-Both plugins are plain ESM modules; `npm run check` syntax-checks them.
+`npm run check` checks the syntax of the Tailshare rewrite module.
 
 ## Docs
 
 | File | Contents |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | The global rules themselves: communication, verification, delegation depth, git workflow, escalation. |
-| [docs/hierarchy-model.md](docs/hierarchy-model.md) | How the planning/implementation/review agents are meant to divide work, and what the guard can and cannot enforce. |
+| [AGENTS.md](AGENTS.md) | The global rules themselves: communication, verification, delegation and git workflow. |
+| [docs/hierarchy-model.md](docs/hierarchy-model.md) | Historical routing and permission checks for older installations. |
 | [docs/mcp-integrations.md](docs/mcp-integrations.md) | Notes on wiring MCP servers (remote and local) and the trade-offs of each. |
 | [docs/token-budget.md](docs/token-budget.md) | What costs context, the current measured numbers, and the enforced budgets. |
 | [docs/provenance.md](docs/provenance.md) | Where each vendored skill came from, and what is deliberately not published here. |
@@ -142,8 +160,8 @@ These run offline. Nothing installs a dependency; Node and Python are used only
 if present.
 
 ```bash
-npm run check          # syntax-check plugins and scripts
-npm test               # plugin and policy tests (node --test)
+npm run check          # syntax-check Tailshare and the measurement script
+npm test               # plugins, policy and installer (disposable HOME)
 npm run test:python    # python tests inside skills/
 npm run test:revert    # revert script against a throwaway HOME
 npm run test:split     # no Windows-executable delta in this change set
@@ -156,32 +174,10 @@ scripts/check-public-release.sh   # private-context patterns before publishing
 `test/revert-hierarchy.test.sh` builds a throwaway `HOME` under `mktemp -d` and
 never touches your real config.
 
-One check is opt-in and not offline: `npm run test:e2e` drives the real
-`opencode` binary against a free model in a stripped `HOME` under
-`/tmp/opencode/hg-e2e`, so it needs `opencode` on `PATH` and network access. It
-is not part of `npm test`.
+## Uninstall
 
-## Revert
-
-`scripts/revert_hierarchy.sh` (bash, Linux) is the revert path this release
-updates and tests. It removes the hierarchy agents and the `build`/`plan`
-overrides from `opencode.json`, then removes the plugin folder and the symlinks
-this repo's installer created. Providers, models and credentials are left
-exactly as they were. It writes a timestamped backup before rewriting a config
-and accepts a dry run.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/VariableThe/agent-kit-public/main/scripts/revert_hierarchy.sh | bash
-```
-
-To clean a project-local `opencode.json` as well, pass the project path as the
-first argument: `scripts/revert_hierarchy.sh ~/code/my-project`.
-
-`scripts/revert_hierarchy.ps1` is unchanged from the previous public release.
-A PowerShell version matching the bash behaviour above is prepared separately
-and is not part of this release: it has not been tested on Windows, so this
-release leaves the existing Windows script and its older behaviour as they
-were.
+`./install.sh --uninstall` removes the installer's links, including a
+legacy guard link owned by this checkout. It leaves `opencode.json` alone.
 
 ## Secrets and local state
 

@@ -54,7 +54,7 @@ check "hierarchy agents removed" "$(json_get "$GLOBAL" "Object.keys(c.agents||{}
 check "build/plan overrides removed" "$(json_get "$GLOBAL" "['build','plan'].filter(k=>k in (c.agents||{})).length")" "0"
 check "providers untouched" "$(json_get "$GLOBAL" "Object.keys(c.providers||{}).join(',')")" "provider-a,provider-b,openrouter"
 check "pinned model untouched" "$(json_get "$GLOBAL" "String(c.model)")" "provider/model-pinned"
-check "backup written" "$(ls "$GLOBAL".bak-*-pre-revert 2>/dev/null | wc -l)" "1"
+check "backup written" "$(ls "$GLOBAL".bak-*-pre-revert 2>/dev/null | wc -l | tr -d ' ')" "1"
 check "project config cleaned" "$(json_get "$PROJECT" "Object.keys(c.agents||{}).join(',')")" "worker"
 check "plugin link removed" "$([ -e "$HOME_DIR/.config/opencode/plugins/hierarchy-guard" ] && echo present || echo gone)" "gone"
 check "skill link removed" "$([ -e "$HOME_DIR/.config/opencode/skills/beeper" ] && echo present || echo gone)" "gone"

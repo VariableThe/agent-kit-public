@@ -398,18 +398,23 @@ test("--stop SIGTERMs a registered alive run and removes the file", () => {
   const dir = tempStateDir();
   const runs = path.join(dir, "runs");
   fs.mkdirSync(runs, { recursive: true });
-  // Detached + unref'd, like a real daemon run: init (not the blocked
-  // test parent) owns reaping. pidAlive additionally treats zombies as
-  // dead via /proc, so an unreaped-but-exited target still reads dead.
-  const sleeper = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
-  sleeper.unref();
+  // Like a real daemon run, the target is not this process's child: a
+  // shell starts it and exits, so init reaps it once it is signalled. A
+  // child of this process would stay a zombie while runChild blocks, and
+  // pidAlive can only recognise zombies through /proc (Linux).
+  const pid = Number(
+    spawnSync("sh", ["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout
+  );
+  // An empty read gives 0, and process.kill(0, ...) below would signal this
+  // whole process group.
+  assert.ok(Number.isInteger(pid) && pid > 0, `sleeper pid: ${pid}`);
   try {
     const file = path.join(runs, "555.json");
     fs.writeFileSync(
       file,
-      JSON.stringify(fakeRun({ chatId: "555", chatName: "Stop Me", pid: sleeper.pid }))
+      JSON.stringify(fakeRun({ chatId: "555", chatName: "Stop Me", pid }))
     );
-    assert.equal(bot.pidAlive(sleeper.pid), true);
+    assert.equal(bot.pidAlive(pid), true);
     const r = runChild(["--stop", "--chat", "555"], { BEEPER_BOT_STATE_DIR: dir });
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout.trim());
@@ -417,10 +422,10 @@ test("--stop SIGTERMs a registered alive run and removes the file", () => {
     assert.equal(out.stopped, true);
     assert.equal(out.alive, false);
     assert.equal(fs.existsSync(file), false);
-    assert.equal(bot.pidAlive(sleeper.pid), false);
+    assert.equal(bot.pidAlive(pid), false);
   } finally {
     try {
-      sleeper.kill("SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {
       /* already dead */
     }
