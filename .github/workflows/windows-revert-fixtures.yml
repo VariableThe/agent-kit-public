@@ -1,0 +1,36 @@
+name: Windows revert fixtures
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, converted_to_draft]
+permissions:
+  contents: read
+jobs:
+  windows-revert:
+    if: >-
+      github.event.pull_request.number == 12 &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'chore/windows-revert-followup-2026-11-06'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify synthetic temporary fixtures with Windows PowerShell 5.1
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\test\revert-hierarchy.windows.test.ps1 -FixtureParent $env:RUNNER_TEMP -RequireWindows
+      - name: Verify synthetic temporary fixtures with PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\test\revert-hierarchy.windows.test.ps1 -FixtureParent $env:RUNNER_TEMP -RequireWindows
